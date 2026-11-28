@@ -27,75 +27,88 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Setup Gradle 8.8
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.8'
 
-      - name: Locate HyperClient Project
-        id: locate
+      - name: Extract HyperClient ZIP
         shell: bash
         run: |
           set -euo pipefail
 
-          PROJECT_DIR=""
+          ZIP="HyperClient-Fabric-1.21-RightShift.zip"
 
-          while IFS= read -r -d '' file; do
-            dir="$(dirname "$file")"
-
-            if [ -f "$dir/src/main/resources/fabric.mod.json" ]; then
-              PROJECT_DIR="$dir"
-              break
-            fi
-          done < <(
-            find . -type f -name "build.gradle" \
-              -not -path "*/.gradle/*" \
-              -not -path "*/build/*" -print0
-          )
-
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "ERROR: HyperClient Gradle project not found."
+          if [ ! -f "$ZIP" ]; then
+            echo "ERROR: Project ZIP not found!"
+            ls -la
             exit 1
           fi
 
-          echo "Project found: $PROJECT_DIR"
-          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          mkdir -p project
+          unzip -q "$ZIP" -d project
+
+          echo "ZIP extracted successfully."
+          find project -maxdepth 3 -type f | head -80
+
+      - name: Verify Gradle Project
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          BUILD_FILE=$(find project -type f \
+            -name build.gradle \
+            -not -path '*/build/*' \
+            -print -quit)
+
+          if [ -z "$BUILD_FILE" ]; then
+            echo "ERROR: build.gradle not found inside ZIP."
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$BUILD_FILE")
+
+          if [ ! -f "$PROJECT_DIR/src/main/resources/fabric.mod.json" ]; then
+            echo "ERROR: fabric.mod.json missing."
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Project verified: $PROJECT_DIR"
 
       - name: Build HyperClient
         shell: bash
-        working-directory: ${{ steps.locate.outputs.project_dir }}
-        env:
-          GRADLE_OPTS: "-Xmx3G -XX:+UseG1GC"
         run: |
           set -euo pipefail
+          cd "$PROJECT_DIR"
           gradle --no-daemon clean build --stacktrace
+        env:
+          GRADLE_OPTS: "-Xmx3G -XX:+UseG1GC"
 
       - name: Verify JAR
         shell: bash
-        working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
           set -euo pipefail
 
-          find build/libs -maxdepth 1 \
-            -type f -name '*.jar' \
-            ! -name '*-sources.jar' -print
-
-          JAR=$(find build/libs -maxdepth 1 \
-            -type f -name '*.jar' \
-            ! -name '*-sources.jar' -print -quit)
+          JAR=$(find "$PROJECT_DIR/build/libs" \
+            -maxdepth 1 \
+            -type f \
+            -name '*.jar' \
+            ! -name '*-sources.jar' \
+            -print -quit)
 
           if [ -z "$JAR" ]; then
-            echo "ERROR: No mod JAR generated."
+            echo "ERROR: JAR was not generated."
             exit 1
           fi
 
-          echo "SUCCESS: $JAR"
+          echo "BUILD SUCCESS: $JAR"
 
       - name: Upload HyperClient JAR
         uses: actions/upload-artifact@v4
         with:
           name: HyperClient-Fabric-1.21
-          path: ${{ steps.locate.outputs.project_dir }}/build/libs/*.jar
+          path: ${{ env.PROJECT_DIR }}/build/libs/*.jar
           if-no-files-found: error
           retention-days: 14
           
