@@ -3,13 +3,9 @@ name: Build HyperClient Fabric 1.21
 
 on:
   push:
-    branches:
-      - main
-      - master
+    branches: [main, master]
   pull_request:
-    branches:
-      - main
-      - master
+    branches: [main, master]
   workflow_dispatch:
 
 permissions:
@@ -19,7 +15,7 @@ jobs:
   build:
     name: Compile HyperClient
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
 
     steps:
       - name: Checkout Repository
@@ -36,29 +32,70 @@ jobs:
         with:
           gradle-version: '8.8'
 
-      - name: Verify Project
+      - name: Locate HyperClient Project
+        id: locate
+        shell: bash
         run: |
-          test -f build.gradle
-          test -f settings.gradle
-          test -f gradle.properties
-          test -f src/main/resources/fabric.mod.json
+          set -euo pipefail
 
-      - name: Clean and Build
-        run: gradle --no-daemon clean build --stacktrace
+          PROJECT_DIR=""
+
+          while IFS= read -r -d '' file; do
+            dir="$(dirname "$file")"
+
+            if [ -f "$dir/src/main/resources/fabric.mod.json" ]; then
+              PROJECT_DIR="$dir"
+              break
+            fi
+          done < <(
+            find . -type f -name "build.gradle" \
+              -not -path "*/.gradle/*" \
+              -not -path "*/build/*" -print0
+          )
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: HyperClient Gradle project not found."
+            exit 1
+          fi
+
+          echo "Project found: $PROJECT_DIR"
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Build HyperClient
+        shell: bash
+        working-directory: ${{ steps.locate.outputs.project_dir }}
         env:
           GRADLE_OPTS: "-Xmx3G -XX:+UseG1GC"
+        run: |
+          set -euo pipefail
+          gradle --no-daemon clean build --stacktrace
 
       - name: Verify JAR
+        shell: bash
+        working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
-          test -d build/libs
-          find build/libs -maxdepth 1 -name '*.jar' -type f
-          test -n "$(find build/libs -maxdepth 1 -name '*.jar' -type f ! -name '*-sources.jar' -print -quit)"
+          set -euo pipefail
+
+          find build/libs -maxdepth 1 \
+            -type f -name '*.jar' \
+            ! -name '*-sources.jar' -print
+
+          JAR=$(find build/libs -maxdepth 1 \
+            -type f -name '*.jar' \
+            ! -name '*-sources.jar' -print -quit)
+
+          if [ -z "$JAR" ]; then
+            echo "ERROR: No mod JAR generated."
+            exit 1
+          fi
+
+          echo "SUCCESS: $JAR"
 
       - name: Upload HyperClient JAR
         uses: actions/upload-artifact@v4
         with:
           name: HyperClient-Fabric-1.21
-          path: build/libs/*.jar
+          path: ${{ steps.locate.outputs.project_dir }}/build/libs/*.jar
           if-no-files-found: error
           retention-days: 14
           
